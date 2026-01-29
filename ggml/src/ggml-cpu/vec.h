@@ -1382,7 +1382,119 @@ inline static vfloat32m2_t ggml_v_silu_m2(vfloat32m2_t x, int vl) {
     return __riscv_vfdiv_vv_f32m2(x, one_plus_exp_neg_x, vl);
 }
 
-#endif // __ARM_NEON / __AVX2__ / __SSE2__ / __riscv_v_intrinsic
+#elif defined(__loongarch_asx)
+
+// LoongArch LASX (256-bit) implementations
+// adapted from arm limited optimized routine
+// the maximum error is 1.45358 plus 0.5 ulps
+// numbers above 88.38 will flush to infinity
+// numbers beneath -103.97 will flush to zero
+inline static __m256 ggml_v_expf(__m256 x) {
+    const __m256 r = (__m256)__lasx_xvreplfr2vr_s(0x1.8p23f);
+    const __m256 z = __lasx_xvfmadd_s((__m256)__lasx_xvreplfr2vr_s(0x1.715476p+0f), x, r);
+    const __m256 n = __lasx_xvfsub_s(z, r);
+    const __m256 b = __lasx_xvfnmsub_s(
+        __lasx_xvfnmsub_s(x, n, (__m256)__lasx_xvreplfr2vr_s(0x1.62e4p-1f)),
+        n, (__m256)__lasx_xvreplfr2vr_s(0x1.7f7d1cp-20f));
+    const __m256i e = __lasx_xvslli_w((__m256i)z, 23);
+    const __m256 k = (__m256)__lasx_xvadd_w(e, (__m256i)__lasx_xvreplfr2vr_s(1.0f));
+    const __m256 abs_n = (__m256)__lasx_xvand_v((__m256i)n, 
+        (__m256i)__lasx_xvreplfr2vr_s(-0.0f) ^ (__m256i)__lasx_xvreplgr2vr_w(-1));
+    const __m256i c_mask = (__m256i)__lasx_xvfcmp_clt_s((__m256)__lasx_xvreplfr2vr_s(126.0f), abs_n);
+    const __m256 u = __lasx_xvfmul_s(b, b);
+    const __m256 j = __lasx_xvfmadd_s(
+        __lasx_xvfmadd_s(
+            __lasx_xvfmadd_s((__m256)__lasx_xvreplfr2vr_s(0x1.fffdb6p-2f),
+                (__m256)__lasx_xvreplfr2vr_s(0x1.555e66p-3f), b),
+            __lasx_xvfmadd_s((__m256)__lasx_xvreplfr2vr_s(0x1.573e2ep-5f),
+                (__m256)__lasx_xvreplfr2vr_s(0x1.0e4020p-7f), b), u),
+        u, __lasx_xvfmul_s((__m256)__lasx_xvreplfr2vr_s(0x1.ffffecp-1f), b));
+    
+    // Check if c_mask is all zeros
+    if (!__lasx_xbz_v(c_mask)) {
+        const __m256i le_mask = (__m256i)__lasx_xvfcmp_cle_s(n, (__m256)__lasx_xvldi(0));
+        const __m256i d = __lasx_xvand_v(le_mask, (__m256i)__lasx_xvreplgr2vr_w(0x82000000));
+        const __m256 s1 = (__m256)__lasx_xvadd_w(d, (__m256i)__lasx_xvreplgr2vr_w(0x7f000000));
+        const __m256 s2 = (__m256)__lasx_xvsub_w(e, d);
+        const __m256i d192 = (__m256i)__lasx_xvfcmp_clt_s((__m256)__lasx_xvreplfr2vr_s(192.0f), abs_n);
+        
+        const __m256 r1 = __lasx_xvfmadd_s(k, j, k);
+        const __m256 r2 = __lasx_xvfmul_s(__lasx_xvfmadd_s(s2, j, s2), s1);
+        const __m256 r3 = __lasx_xvfmul_s(s1, s1);
+        
+        return (__m256)__lasx_xvbitsel_v((__m256i)r1, 
+            (__m256i)__lasx_xvbitsel_v((__m256i)r2, (__m256i)r3, d192), c_mask);
+    }
+    return __lasx_xvfmadd_s(k, j, k);
+}
+
+// computes silu x/(1+exp(-x)) in single precision vector
+inline static __m256 ggml_v_silu(__m256 x) {
+    const __m256 one = (__m256)__lasx_xvreplfr2vr_s(1.0f);
+    const __m256 zero = (__m256)__lasx_xvldi(0);
+    const __m256 neg_x = __lasx_xvfsub_s(zero, x);
+    const __m256 exp_neg_x = ggml_v_expf(neg_x);
+    const __m256 one_plus_exp_neg_x = __lasx_xvfadd_s(one, exp_neg_x);
+    return __lasx_xvfdiv_s(x, one_plus_exp_neg_x);
+}
+
+#elif defined(__loongarch_sx)
+
+// LoongArch LSX (128-bit) implementations
+// adapted from arm limited optimized routine
+// the maximum error is 1.45358 plus 0.5 ulps
+// numbers above 88.38 will flush to infinity
+// numbers beneath -103.97 will flush to zero
+inline static __m128 ggml_v_expf(__m128 x) {
+    const __m128 r = (__m128)__lsx_vreplfr2vr_s(0x1.8p23f);
+    const __m128 z = __lsx_vfmadd_s((__m128)__lsx_vreplfr2vr_s(0x1.715476p+0f), x, r);
+    const __m128 n = __lsx_vfsub_s(z, r);
+    const __m128 b = __lsx_vfnmsub_s(
+        __lsx_vfnmsub_s(x, n, (__m128)__lsx_vreplfr2vr_s(0x1.62e4p-1f)),
+        n, (__m128)__lsx_vreplfr2vr_s(0x1.7f7d1cp-20f));
+    const __m128i e = __lsx_vslli_w((__m128i)z, 23);
+    const __m128 k = (__m128)__lsx_vadd_w(e, (__m128i)__lsx_vreplfr2vr_s(1.0f));
+    const __m128 abs_n = (__m128)__lsx_vand_v((__m128i)n,
+        (__m128i)__lsx_vreplfr2vr_s(-0.0f) ^ (__m128i)__lsx_vreplgr2vr_w(-1));
+    const __m128i c_mask = (__m128i)__lsx_vfcmp_clt_s((__m128)__lsx_vreplfr2vr_s(126.0f), abs_n);
+    const __m128 u = __lsx_vfmul_s(b, b);
+    const __m128 j = __lsx_vfmadd_s(
+        __lsx_vfmadd_s(
+            __lsx_vfmadd_s((__m128)__lsx_vreplfr2vr_s(0x1.fffdb6p-2f),
+                (__m128)__lsx_vreplfr2vr_s(0x1.555e66p-3f), b),
+            __lsx_vfmadd_s((__m128)__lsx_vreplfr2vr_s(0x1.573e2ep-5f),
+                (__m128)__lsx_vreplfr2vr_s(0x1.0e4020p-7f), b), u),
+        u, __lsx_vfmul_s((__m128)__lsx_vreplfr2vr_s(0x1.ffffecp-1f), b));
+    
+    // Check if c_mask is all zeros
+    if (!__lsx_bz_v(c_mask)) {
+        const __m128i le_mask = (__m128i)__lsx_vfcmp_cle_s(n, (__m128)__lsx_vldi(0));
+        const __m128i d = __lsx_vand_v(le_mask, (__m128i)__lsx_vreplgr2vr_w(0x82000000));
+        const __m128 s1 = (__m128)__lsx_vadd_w(d, (__m128i)__lsx_vreplgr2vr_w(0x7f000000));
+        const __m128 s2 = (__m128)__lsx_vsub_w(e, d);
+        const __m128i d192 = (__m128i)__lsx_vfcmp_clt_s((__m128)__lsx_vreplfr2vr_s(192.0f), abs_n);
+        
+        const __m128 r1 = __lsx_vfmadd_s(k, j, k);
+        const __m128 r2 = __lsx_vfmul_s(__lsx_vfmadd_s(s2, j, s2), s1);
+        const __m128 r3 = __lsx_vfmul_s(s1, s1);
+        
+        return (__m128)__lsx_vbitsel_v((__m128i)r1,
+            (__m128i)__lsx_vbitsel_v((__m128i)r2, (__m128i)r3, d192), c_mask);
+    }
+    return __lsx_vfmadd_s(k, j, k);
+}
+
+// computes silu x/(1+exp(-x)) in single precision vector
+inline static __m128 ggml_v_silu(__m128 x) {
+    const __m128 one = (__m128)__lsx_vreplfr2vr_s(1.0f);
+    const __m128 zero = (__m128)__lsx_vldi(0);
+    const __m128 neg_x = __lsx_vfsub_s(zero, x);
+    const __m128 exp_neg_x = ggml_v_expf(neg_x);
+    const __m128 one_plus_exp_neg_x = __lsx_vfadd_s(one, exp_neg_x);
+    return __lsx_vfdiv_s(x, one_plus_exp_neg_x);
+}
+
+#endif // __ARM_NEON / __AVX2__ / __SSE2__ / __riscv_v_intrinsic / __loongarch
 
 inline static void ggml_vec_silu_f16(const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {

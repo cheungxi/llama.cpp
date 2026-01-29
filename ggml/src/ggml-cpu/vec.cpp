@@ -425,6 +425,14 @@ void ggml_vec_silu_f32(const int n, float * y, const float * x) {
         vfloat32m2_t vy = ggml_v_silu_m2(vx, vl);
         __riscv_vse32_v_f32m2(&y[i], vy, vl);
     }
+#elif defined(__loongarch_asx)
+    for (; i + 7 < n; i += 8) {
+        __lasx_xvst(ggml_v_silu((__m256)__lasx_xvld(x + i, 0)), y + i, 0);
+    }
+#elif defined(__loongarch_sx)
+    for (; i + 3 < n; i += 4) {
+        __lsx_vst(ggml_v_silu((__m128)__lsx_vld(x + i, 0)), y + i, 0);
+    }
 #endif
     for (; i < n; ++i) {
         y[i] = ggml_silu_f32(x[i]);
@@ -607,6 +615,27 @@ ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float 
         vsum = __riscv_vfwredusum_vs_f32m2_f64m1(val, vsum, avl);
     }
     return (ggml_float)__riscv_vfmv_f_s_f64m1_f64(vsum);
+#elif defined(__loongarch_asx)
+    for (; i + 7 < n; i += 8) {
+        __m256 val = ggml_v_expf(__lasx_xvfsub_s((__m256)__lasx_xvld(x + i, 0),
+                                                 (__m256)__lasx_xvreplfr2vr_s(max)));
+        __lasx_xvst(val, y + i, 0);
+        // Horizontal sum: add all 8 elements
+        __m256 sum1 = __lasx_xvfadd_s(__lasx_xvpermi_q(val, val, 0x01), val);
+        __m256 sum2 = __lasx_xvfadd_s(__lasx_xvpermi_d(sum1, 0x0e), sum1);
+        __m256 sum3 = __lasx_xvfadd_s((__m256)__lasx_xvshuf4i_w((__m256i)sum2, 0x01), sum2);
+        sum += (ggml_float)*(float*)&sum3;
+    }
+#elif defined(__loongarch_sx)
+    for (; i + 3 < n; i += 4) {
+        __m128 val = ggml_v_expf(__lsx_vfsub_s((__m128)__lsx_vld(x + i, 0),
+                                               (__m128)__lsx_vreplfr2vr_s(max)));
+        __lsx_vst(val, y + i, 0);
+        // Horizontal sum: add all 4 elements
+        __m128 sum1 = __lsx_vfadd_s(__lsx_vshuf4i_w(val, 0x0e), val);
+        __m128 sum2 = __lsx_vfadd_s(__lsx_vshuf4i_w(sum1, 0x01), sum1);
+        sum += (ggml_float)*(float*)&sum2;
+    }
 #endif
     for (; i < n; ++i) {
         float val = expf(x[i] - max);
