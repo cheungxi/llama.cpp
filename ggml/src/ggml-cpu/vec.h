@@ -1398,8 +1398,11 @@ inline static __m256 ggml_v_expf(__m256 x) {
         n, (__m256)__lasx_xvreplfr2vr_s(0x1.7f7d1cp-20f));
     const __m256i e = __lasx_xvslli_w((__m256i)z, 23);
     const __m256 k = (__m256)__lasx_xvadd_w(e, (__m256i)__lasx_xvreplfr2vr_s(1.0f));
-    const __m256 abs_n = (__m256)__lasx_xvand_v((__m256i)n, 
-        (__m256i)__lasx_xvreplfr2vr_s(-0.0f) ^ (__m256i)__lasx_xvreplgr2vr_w(-1));
+    
+    // Compute absolute value of n by clearing sign bit
+    const __m256i sign_bit_mask = __lasx_xvreplgr2vr_w(0x7FFFFFFF);
+    const __m256 abs_n = (__m256)__lasx_xvand_v((__m256i)n, sign_bit_mask);
+    
     const __m256i c_mask = (__m256i)__lasx_xvfcmp_clt_s((__m256)__lasx_xvreplfr2vr_s(126.0f), abs_n);
     const __m256 u = __lasx_xvfmul_s(b, b);
     const __m256 j = __lasx_xvfmadd_s(
@@ -1410,22 +1413,21 @@ inline static __m256 ggml_v_expf(__m256 x) {
                 (__m256)__lasx_xvreplfr2vr_s(0x1.0e4020p-7f), b), u),
         u, __lasx_xvfmul_s((__m256)__lasx_xvreplfr2vr_s(0x1.ffffecp-1f), b));
     
-    // Check if c_mask is all zeros
-    if (!__lasx_xbz_v(c_mask)) {
-        const __m256i le_mask = (__m256i)__lasx_xvfcmp_cle_s(n, (__m256)__lasx_xvldi(0));
-        const __m256i d = __lasx_xvand_v(le_mask, (__m256i)__lasx_xvreplgr2vr_w(0x82000000));
-        const __m256 s1 = (__m256)__lasx_xvadd_w(d, (__m256i)__lasx_xvreplgr2vr_w(0x7f000000));
-        const __m256 s2 = (__m256)__lasx_xvsub_w(e, d);
-        const __m256i d192 = (__m256i)__lasx_xvfcmp_clt_s((__m256)__lasx_xvreplfr2vr_s(192.0f), abs_n);
-        
-        const __m256 r1 = __lasx_xvfmadd_s(k, j, k);
-        const __m256 r2 = __lasx_xvfmul_s(__lasx_xvfmadd_s(s2, j, s2), s1);
-        const __m256 r3 = __lasx_xvfmul_s(s1, s1);
-        
-        return (__m256)__lasx_xvbitsel_v((__m256i)r1, 
-            (__m256i)__lasx_xvbitsel_v((__m256i)r2, (__m256i)r3, d192), c_mask);
-    }
-    return __lasx_xvfmadd_s(k, j, k);
+    // Compute all paths
+    const __m256 r_fast = __lasx_xvfmadd_s(k, j, k);
+    
+    const __m256i le_mask = (__m256i)__lasx_xvfcmp_cle_s(n, (__m256)__lasx_xvldi(0));
+    const __m256i d = __lasx_xvand_v(le_mask, (__m256i)__lasx_xvreplgr2vr_w(0x82000000));
+    const __m256 s1 = (__m256)__lasx_xvadd_w(d, (__m256i)__lasx_xvreplgr2vr_w(0x7f000000));
+    const __m256 s2 = (__m256)__lasx_xvsub_w(e, d);
+    const __m256i d192 = (__m256i)__lasx_xvfcmp_clt_s((__m256)__lasx_xvreplfr2vr_s(192.0f), abs_n);
+    
+    const __m256 r_large = __lasx_xvfmul_s(__lasx_xvfmadd_s(s2, j, s2), s1);
+    const __m256 r_huge = __lasx_xvfmul_s(s1, s1);
+    
+    // Select result based on masks
+    const __m256 r_selected = (__m256)__lasx_xvbitsel_v((__m256i)r_large, (__m256i)r_huge, d192);
+    return (__m256)__lasx_xvbitsel_v((__m256i)r_fast, (__m256i)r_selected, c_mask);
 }
 
 // computes silu x/(1+exp(-x)) in single precision vector
@@ -1454,8 +1456,11 @@ inline static __m128 ggml_v_expf(__m128 x) {
         n, (__m128)__lsx_vreplfr2vr_s(0x1.7f7d1cp-20f));
     const __m128i e = __lsx_vslli_w((__m128i)z, 23);
     const __m128 k = (__m128)__lsx_vadd_w(e, (__m128i)__lsx_vreplfr2vr_s(1.0f));
-    const __m128 abs_n = (__m128)__lsx_vand_v((__m128i)n,
-        (__m128i)__lsx_vreplfr2vr_s(-0.0f) ^ (__m128i)__lsx_vreplgr2vr_w(-1));
+    
+    // Compute absolute value of n by clearing sign bit
+    const __m128i sign_bit_mask = __lsx_vreplgr2vr_w(0x7FFFFFFF);
+    const __m128 abs_n = (__m128)__lsx_vand_v((__m128i)n, sign_bit_mask);
+    
     const __m128i c_mask = (__m128i)__lsx_vfcmp_clt_s((__m128)__lsx_vreplfr2vr_s(126.0f), abs_n);
     const __m128 u = __lsx_vfmul_s(b, b);
     const __m128 j = __lsx_vfmadd_s(
@@ -1466,22 +1471,21 @@ inline static __m128 ggml_v_expf(__m128 x) {
                 (__m128)__lsx_vreplfr2vr_s(0x1.0e4020p-7f), b), u),
         u, __lsx_vfmul_s((__m128)__lsx_vreplfr2vr_s(0x1.ffffecp-1f), b));
     
-    // Check if c_mask is all zeros
-    if (!__lsx_bz_v(c_mask)) {
-        const __m128i le_mask = (__m128i)__lsx_vfcmp_cle_s(n, (__m128)__lsx_vldi(0));
-        const __m128i d = __lsx_vand_v(le_mask, (__m128i)__lsx_vreplgr2vr_w(0x82000000));
-        const __m128 s1 = (__m128)__lsx_vadd_w(d, (__m128i)__lsx_vreplgr2vr_w(0x7f000000));
-        const __m128 s2 = (__m128)__lsx_vsub_w(e, d);
-        const __m128i d192 = (__m128i)__lsx_vfcmp_clt_s((__m128)__lsx_vreplfr2vr_s(192.0f), abs_n);
-        
-        const __m128 r1 = __lsx_vfmadd_s(k, j, k);
-        const __m128 r2 = __lsx_vfmul_s(__lsx_vfmadd_s(s2, j, s2), s1);
-        const __m128 r3 = __lsx_vfmul_s(s1, s1);
-        
-        return (__m128)__lsx_vbitsel_v((__m128i)r1,
-            (__m128i)__lsx_vbitsel_v((__m128i)r2, (__m128i)r3, d192), c_mask);
-    }
-    return __lsx_vfmadd_s(k, j, k);
+    // Compute all paths
+    const __m128 r_fast = __lsx_vfmadd_s(k, j, k);
+    
+    const __m128i le_mask = (__m128i)__lsx_vfcmp_cle_s(n, (__m128)__lsx_vldi(0));
+    const __m128i d = __lsx_vand_v(le_mask, (__m128i)__lsx_vreplgr2vr_w(0x82000000));
+    const __m128 s1 = (__m128)__lsx_vadd_w(d, (__m128i)__lsx_vreplgr2vr_w(0x7f000000));
+    const __m128 s2 = (__m128)__lsx_vsub_w(e, d);
+    const __m128i d192 = (__m128i)__lsx_vfcmp_clt_s((__m128)__lsx_vreplfr2vr_s(192.0f), abs_n);
+    
+    const __m128 r_large = __lsx_vfmul_s(__lsx_vfmadd_s(s2, j, s2), s1);
+    const __m128 r_huge = __lsx_vfmul_s(s1, s1);
+    
+    // Select result based on masks
+    const __m128 r_selected = (__m128)__lsx_vbitsel_v((__m128i)r_large, (__m128i)r_huge, d192);
+    return (__m128)__lsx_vbitsel_v((__m128i)r_fast, (__m128i)r_selected, c_mask);
 }
 
 // computes silu x/(1+exp(-x)) in single precision vector
