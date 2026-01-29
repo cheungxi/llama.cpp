@@ -425,6 +425,14 @@ void ggml_vec_silu_f32(const int n, float * y, const float * x) {
         vfloat32m2_t vy = ggml_v_silu_m2(vx, vl);
         __riscv_vse32_v_f32m2(&y[i], vy, vl);
     }
+#elif defined(__loongarch_asx)
+    for (; i + 7 < n; i += 8) {
+        __lasx_xvst(ggml_v_silu((__m256)__lasx_xvld(x + i, 0)), y + i, 0);
+    }
+#elif defined(__loongarch_sx)
+    for (; i + 3 < n; i += 4) {
+        __lsx_vst(ggml_v_silu((__m128)__lsx_vld(x + i, 0)), y + i, 0);
+    }
 #endif
     for (; i < n; ++i) {
         y[i] = ggml_silu_f32(x[i]);
@@ -607,6 +615,33 @@ ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float 
         vsum = __riscv_vfwredusum_vs_f32m2_f64m1(val, vsum, avl);
     }
     return (ggml_float)__riscv_vfmv_f_s_f64m1_f64(vsum);
+#elif defined(__loongarch_asx)
+    for (; i + 7 < n; i += 8) {
+        __m256 val = ggml_v_expf(__lasx_xvfsub_s((__m256)__lasx_xvld(x + i, 0),
+                                                 (__m256)__lasx_xvreplfr2vr_s(max)));
+        __lasx_xvst(val, y + i, 0);
+        // Horizontal sum: extract and add all 8 elements
+        __m128 sum_low = (__m128)__lasx_xvpermi_d((__m256i)val, 0x00);  // low 128 bits
+        __m128 sum_high = (__m128)__lasx_xvpermi_d((__m256i)val, 0x02); // high 128 bits
+        __m128 sum_128 = __lsx_vfadd_s(sum_low, sum_high);
+        __m128 sum_64 = __lsx_vfadd_s(sum_128, (__m128)__lsx_vshuf4i_w((__m128i)sum_128, 0x0e));
+        __m128 sum_32 = __lsx_vfadd_s(sum_64, (__m128)__lsx_vshuf4i_w((__m128i)sum_64, 0x01));
+        float tmp[4];
+        __lsx_vst(sum_32, tmp, 0);
+        sum += (ggml_float)tmp[0];
+    }
+#elif defined(__loongarch_sx)
+    for (; i + 3 < n; i += 4) {
+        __m128 val = ggml_v_expf(__lsx_vfsub_s((__m128)__lsx_vld(x + i, 0),
+                                               (__m128)__lsx_vreplfr2vr_s(max)));
+        __lsx_vst(val, y + i, 0);
+        // Horizontal sum: add all 4 elements
+        __m128 sum_64 = __lsx_vfadd_s(val, (__m128)__lsx_vshuf4i_w((__m128i)val, 0x0e));
+        __m128 sum_32 = __lsx_vfadd_s(sum_64, (__m128)__lsx_vshuf4i_w((__m128i)sum_64, 0x01));
+        float tmp[4];
+        __lsx_vst(sum_32, tmp, 0);
+        sum += (ggml_float)tmp[0];
+    }
 #endif
     for (; i < n; ++i) {
         float val = expf(x[i] - max);
