@@ -620,11 +620,15 @@ ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float 
         __m256 val = ggml_v_expf(__lasx_xvfsub_s((__m256)__lasx_xvld(x + i, 0),
                                                  (__m256)__lasx_xvreplfr2vr_s(max)));
         __lasx_xvst(val, y + i, 0);
-        // Horizontal sum: add all 8 elements
-        __m256 sum1 = __lasx_xvfadd_s(__lasx_xvpermi_q(val, val, 0x01), val);
-        __m256 sum2 = __lasx_xvfadd_s(__lasx_xvpermi_d(sum1, 0x0e), sum1);
-        __m256 sum3 = __lasx_xvfadd_s((__m256)__lasx_xvshuf4i_w((__m256i)sum2, 0x01), sum2);
-        sum += (ggml_float)*(float*)&sum3;
+        // Horizontal sum: extract and add all 8 elements
+        __m128 sum_low = (__m128)__lasx_xvpermi_d((__m256i)val, 0x00);  // low 128 bits
+        __m128 sum_high = (__m128)__lasx_xvpermi_d((__m256i)val, 0x02); // high 128 bits
+        __m128 sum_128 = __lsx_vfadd_s(sum_low, sum_high);
+        __m128 sum_64 = __lsx_vfadd_s(sum_128, (__m128)__lsx_vshuf4i_w((__m128i)sum_128, 0x0e));
+        __m128 sum_32 = __lsx_vfadd_s(sum_64, (__m128)__lsx_vshuf4i_w((__m128i)sum_64, 0x01));
+        float tmp[4];
+        __lsx_vst(sum_32, tmp, 0);
+        sum += (ggml_float)tmp[0];
     }
 #elif defined(__loongarch_sx)
     for (; i + 3 < n; i += 4) {
@@ -632,9 +636,11 @@ ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float 
                                                (__m128)__lsx_vreplfr2vr_s(max)));
         __lsx_vst(val, y + i, 0);
         // Horizontal sum: add all 4 elements
-        __m128 sum1 = __lsx_vfadd_s(__lsx_vshuf4i_w(val, 0x0e), val);
-        __m128 sum2 = __lsx_vfadd_s(__lsx_vshuf4i_w(sum1, 0x01), sum1);
-        sum += (ggml_float)*(float*)&sum2;
+        __m128 sum_64 = __lsx_vfadd_s(val, (__m128)__lsx_vshuf4i_w((__m128i)val, 0x0e));
+        __m128 sum_32 = __lsx_vfadd_s(sum_64, (__m128)__lsx_vshuf4i_w((__m128i)sum_64, 0x01));
+        float tmp[4];
+        __lsx_vst(sum_32, tmp, 0);
+        sum += (ggml_float)tmp[0];
     }
 #endif
     for (; i < n; ++i) {
